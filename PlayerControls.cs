@@ -97,14 +97,14 @@ namespace FolderSlideShow
         [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
         [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
         private readonly Control surface;
-        private readonly Action clicked;
+        private readonly Action<Point> clicked;
         private readonly Action<Point> contextRequested;
         private readonly Func<bool> canClick;
         private readonly IntPtr buffer;
         private readonly int headerSize = Marshal.SizeOf(typeof(Header));
         private bool armed, rightArmed, registered;
         private Point down, rightDown;
-        public MediaClickInput(IntPtr window, Control surface, Action clicked, Action<Point> contextRequested, Func<bool> canClick)
+        public MediaClickInput(IntPtr window, Control surface, Action<Point> clicked, Action<Point> contextRequested, Func<bool> canClick)
         {
             this.surface = surface; this.clicked = clicked; this.contextRequested = contextRequested; this.canClick = canClick;
             buffer = Marshal.AllocHGlobal(headerSize + 24);
@@ -127,7 +127,7 @@ namespace FolderSlideShow
                 Point up = Cursor.Position;
                 bool fire = armed && OverSurface(up) && Math.Abs(up.X - down.X) <= SystemInformation.DragSize.Width && Math.Abs(up.Y - down.Y) <= SystemInformation.DragSize.Height;
                 armed = false;
-                if (fire) clicked();
+                if (fire) clicked(up);
             }
             if ((flags & 4) != 0) { rightDown = Cursor.Position; rightArmed = OverSurface(rightDown); }
             if ((flags & 8) != 0)

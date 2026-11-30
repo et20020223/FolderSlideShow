@@ -2,20 +2,21 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace FolderSlideShow
 {
     internal sealed class PlayerForm : Form
     {
-        private readonly Panel stage = new Panel(), video = new Panel(), bottom = new Panel();
-        private readonly PictureBox photo = new PictureBox();
-        private readonly Label heading = new Label(), detail = new Label(), message = new Label(), progress = new Label();
+        private readonly Panel stage = new Panel(), bottom = new Panel();
+        private readonly PlaybackPane left;
+        private PlaybackPane right, active;
+        private readonly ComboBox side = new ComboBox();
+        private readonly Label help;
+        private readonly ToolStripMenuItem leaveSplit = new ToolStripMenuItem("返回單畫面");
+        private readonly Label heading = new Label(), detail = new Label(), progress = new Label();
         private readonly FlowLayoutPanel actions = new FlowLayoutPanel(), settings = new FlowLayoutPanel();
         private readonly PlayerButton pauseButton, shuffleButton, loopButton, muteButton, fullscreenButton;
         private readonly ComboBox interval = new ComboBox();
@@ -26,18 +27,12 @@ namespace FolderSlideShow
         private readonly ToolStripMenuItem fullscreenItem = new ToolStripMenuItem("全螢幕"), windowedItem = new ToolStripMenuItem("視窗");
         private MediaClickInput mediaClicks;
         private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
-        private readonly Stopwatch elapsed = new Stopwatch(), chromeClock = Stopwatch.StartNew();
+        private readonly Stopwatch chromeClock = Stopwatch.StartNew();
         private long topLastHover = -1000, bottomLastHover = -1000;
-        private readonly HashSet<string> badFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly string config = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.ini");
         private readonly string trace;
-        private Vlc vlc;
-        private WebpImage webp;
-        private PlayOrder order;
-        private CancellationTokenSource scan;
-        private List<string> roots = new List<string>();
-        private bool paused, isVideo, full, shuffled = true, looping = true, muted, dragging, mediaStarted;
-        private int seconds = 5, sound = 70, scanGeneration;
+        private bool full, shuffled = true, looping = true, muted, dragging;
+        private int seconds = 5, sound = 70;
         private Rectangle normalBounds;
         private FormWindowState normalState;
         private readonly Color panelColor = Color.FromArgb(17, 22, 30), accent = Color.FromArgb(103, 229, 197);
@@ -46,6 +41,7 @@ namespace FolderSlideShow
         {
             trace = tracePath;
             ReadSettings();
+            left = active = CreatePane();
             Text = "資料夾隨機放映"; BackColor = Color.Black; ForeColor = Color.White;
             SuspendLayout();
             Font = new Font("Microsoft JhengHei UI", 10);
@@ -61,14 +57,10 @@ namespace FolderSlideShow
             bottom.Height = 152; bottom.BackColor = panelColor;
             bottom.Paint += delegate(object sender, PaintEventArgs e) { using (Pen border = new Pen(Color.FromArgb(43, 54, 66))) e.Graphics.DrawLine(border, 0, 0, bottom.Width, 0); };
             stage.BackColor = Color.Black;
-            video.Dock = DockStyle.Fill; video.BackColor = Color.Black;
-            photo.Dock = DockStyle.Fill; photo.SizeMode = PictureBoxSizeMode.Zoom; photo.BackColor = Color.Black;
-            message.Dock = DockStyle.Fill; message.TextAlign = ContentAlignment.MiddleCenter;
-            message.Font = new Font(Font.FontFamily, 16); message.BackColor = Color.Black;
             stage.AccessibleName = "放映畫面"; bottom.AccessibleName = "播放控制";
             actions.AccessibleName = "播放按鈕"; settings.AccessibleName = "放映設定";
             seek.AccessibleName = "播放進度"; volume.AccessibleName = "音量"; interval.AccessibleName = "照片間隔";
-            stage.Controls.Add(video); stage.Controls.Add(photo); stage.Controls.Add(message);
+            stage.Controls.Add(left);
             Controls.Add(stage); Controls.Add(bottom); Controls.Add(detail); Controls.Add(heading);
             actions.Height = 48; actions.WrapContents = false;
             settings.Height = 36; settings.WrapContents = false;
@@ -77,15 +69,15 @@ namespace FolderSlideShow
             seek.Dock = DockStyle.Fill; seek.Minimum = 0; seek.Maximum = 1000;
             seek.BackColor = panelColor; seek.TabStop = false;
             seek.MouseDown += delegate { dragging = true; };
-            seek.MouseUp += delegate { if (isVideo && vlc != null && vlc.Length > 0) vlc.Seek(vlc.Length * seek.Value / 1000); dragging = false; Focus(); };
+            seek.MouseUp += delegate { active.Seek(seek.Value); dragging = false; Focus(); };
             seekRow.Controls.Add(seek); seekRow.Controls.Add(progress);
             bottom.Controls.Add(seekRow); bottom.Controls.Add(settings); bottom.Controls.Add(actions);
-            AddButton(actions, "←  上一個", delegate { Previous(); }, 104);
+            AddButton(actions, "←  上一個", delegate { active.Previous(); }, 104);
             pauseButton = AddButton(actions, "暫停", delegate { TogglePause(); }, 118); pauseButton.Primary = true;
             tips.SetToolTip(pauseButton, "空白鍵：暫停／繼續");
-            AddButton(actions, "下一個  →", delegate { Next(); }, 104);
-            shuffleButton = AddButton(actions, "", delegate { shuffled = !shuffled; if (order != null) order.SetShuffle(shuffled); UpdateButtons(); SaveSettings(); }, 112);
-            loopButton = AddButton(actions, "", delegate { looping = !looping; if (order != null) order.Loop = looping; UpdateButtons(); SaveSettings(); }, 112);
+            AddButton(actions, "下一個  →", delegate { active.Next(); }, 104);
+            shuffleButton = AddButton(actions, "", delegate { shuffled = !shuffled; ApplyOrderSettings(); UpdateButtons(); SaveSettings(); }, 112);
+            loopButton = AddButton(actions, "", delegate { looping = !looping; ApplyOrderSettings(); UpdateButtons(); SaveSettings(); }, 112);
             AddButton(actions, "選擇資料夾", delegate { PickFolder(); }, 115);
             fullscreenButton = AddButton(actions, "全螢幕 F11", delegate { ToggleFullscreen(); }, 120);
             AddButton(actions, "結束  Esc", delegate { Close(); }, 100);
@@ -97,20 +89,28 @@ namespace FolderSlideShow
             foreach (int n in new int[] { 2, 3, 5, 8, 10, 15, 30, 60 }) interval.Items.Add(n + " 秒");
             int selected = Array.IndexOf(new int[] { 2, 3, 5, 8, 10, 15, 30, 60 }, seconds);
             interval.SelectedIndex = selected < 0 ? 2 : selected;
-            interval.SelectedIndexChanged += delegate { seconds = new int[] { 2, 3, 5, 8, 10, 15, 30, 60 }[interval.SelectedIndex]; SaveSettings(); Focus(); };
+            interval.SelectedIndexChanged += delegate { seconds = new int[] { 2, 3, 5, 8, 10, 15, 30, 60 }[interval.SelectedIndex]; left.Seconds = seconds; if (right != null) right.Seconds = seconds; SaveSettings(); Focus(); };
             settings.Controls.Add(interval);
             muteButton = AddButton(settings, "", delegate { muted = !muted; ApplyVolume(); }, 100);
             volume.Minimum = 0; volume.Maximum = 100; volume.Value = sound; volume.Width = 120; volume.Height = 32;
             volume.BackColor = panelColor; volume.TabStop = false;
             volume.ValueChanged += delegate { sound = volume.Value; if (sound > 0) muted = false; ApplyVolume(); };
             settings.Controls.Add(volume);
-            Label help = new Label { Text = "單擊畫面換下一個   ·   含子資料夾", AutoSize = false, Width = 350, Height = 32, Padding = new Padding(18, 0, 0, 0), TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(134, 153, 170) };
-            settings.Controls.Add(help);
+            help = new Label { Text = "單擊畫面換下一個   ·   含子資料夾", AutoSize = false, Width = 350, Height = 32, Padding = new Padding(18, 0, 0, 0), TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(134, 153, 170) };
+            AddButton(settings, "分割播放", delegate { PickSplitSources(); }, 106);
+            side.DropDownStyle = ComboBoxStyle.DropDownList;
+            side.Items.AddRange(new string[] { "操作左側", "操作右側" });
+            side.Width = 110; side.Visible = false;
+            side.SelectedIndexChanged += delegate { SelectPane(side.SelectedIndex == 1 ? right : left); };
+            settings.Controls.Add(side); settings.Controls.Add(help);
             tips.SetToolTip(fullscreenButton, "F11 / F：全螢幕或視窗");
             tips.SetToolTip(shuffleButton, "S：隨機／依序播放"); tips.SetToolTip(loopButton, "L：開關循環");
             playbackMenu.Font = Font; playbackMenu.ShowImageMargin = false; playbackMenu.ShowCheckMargin = true;
             ToolStripItem pauseItem = playbackMenu.Items.Add("暫停", null, delegate { TogglePause(); });
             playbackMenu.Items.Add(new ToolStripSeparator());
+            playbackMenu.Items.Add("分割播放…", null, delegate { PickSplitSources(); });
+            leaveSplit.Click += delegate { EndSplit(); };
+            playbackMenu.Items.Add(leaveSplit);
             fullscreenItem.Click += delegate { if (!full) ToggleFullscreen(); };
             windowedItem.Click += delegate { if (full) ToggleFullscreen(); };
             playbackMenu.Items.Add(fullscreenItem); playbackMenu.Items.Add(windowedItem);
@@ -118,22 +118,28 @@ namespace FolderSlideShow
             playbackMenu.Items.Add("關閉", null, delegate { Close(); });
             playbackMenu.Opening += delegate
             {
-                pauseItem.Text = paused ? "繼續播放" : "暫停";
-                pauseItem.Enabled = order != null && order.Current != null && !message.Visible;
+                leaveSplit.Visible = right != null;
+                pauseItem.Text = active.Paused ? "繼續播放" : "暫停";
+                pauseItem.Enabled = active.Ready;
                 fullscreenItem.Checked = full;
                 windowedItem.Checked = !full;
             };
-            timer.Interval = 100; timer.Tick += Tick; timer.Start();
+            timer.Interval = 100; timer.Tick += delegate
+            {
+                ShowControls(); progress.Text = active.Progress;
+                if (!dragging) seek.Value = active.Position;
+            };
+            timer.Start();
             FormClosed += delegate
             {
-                timer.Stop(); if (scan != null) scan.Cancel(); SaveSettings(); ClearPhoto();
-                if (vlc != null) vlc.Dispose(); timer.Dispose(); tips.Dispose(); playbackMenu.Dispose(); Log("closed");
+                timer.Stop(); SaveSettings();
+                timer.Dispose(); tips.Dispose(); playbackMenu.Dispose(); Log("closed");
             };
             UpdateButtons();
             Shown += delegate
             {
                 if (!windowed) ToggleFullscreen();
-                if (folders.Length > 0) LoadFolders(folders); else PickFolder();
+                if (folders.Length > 0) left.LoadFolders(folders); else PickFolder();
             };
             AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi;
             ResumeLayout(true); PerformAutoScale();
@@ -144,15 +150,16 @@ namespace FolderSlideShow
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            mediaClicks = new MediaClickInput(Handle, stage, delegate
+            mediaClicks = new MediaClickInput(Handle, stage, delegate(Point location)
             {
-                if (order != null && !message.Visible && !IsDisposed)
-                    BeginInvoke((Action)delegate { if (!IsDisposed) { Log("surface-click-next"); Next(); Focus(); } });
+                PlaybackPane target = PaneAt(location);
+                if (target.Ready && !IsDisposed)
+                    BeginInvoke((Action)delegate { if (!IsDisposed && !target.IsDisposed) { SelectPane(target); Log("surface-click-next"); target.Next(); Focus(); } });
             }, delegate(Point location)
             {
                 if (!IsDisposed) BeginInvoke((Action)delegate
                 {
-                    if (!IsDisposed) { Log("surface-context-menu"); playbackMenu.Show(this, PointToClient(location)); }
+                    if (!IsDisposed) { SelectPane(PaneAt(location)); Log("surface-context-menu"); playbackMenu.Show(this, PointToClient(location)); }
                 });
             }, delegate { return !playbackMenu.Visible; });
         }
@@ -203,140 +210,98 @@ namespace FolderSlideShow
         }
         private void PickFolder()
         {
-            bool wasPaused = paused;
-            if (!paused) SetPaused(true);
+            PlaybackPane target = active;
+            bool wasPaused = target.Paused;
+            target.SetPaused(true);
             using (FolderBrowserDialog dialog = new FolderBrowserDialog())
             {
-                dialog.Description = "選擇要放映的資料夾（會包含所有子資料夾的照片和影片）";
+                dialog.Description = "選擇要放映的資料夾（含子資料夾）";
                 dialog.ShowNewFolderButton = false;
-                if (roots.Count > 0) dialog.SelectedPath = roots[0];
-                if (dialog.ShowDialog(this) == DialogResult.OK) LoadFolders(new string[] { dialog.SelectedPath });
-                else if (order == null) { message.Text = "請點選「選擇資料夾」開始放映\n全螢幕時靠近下緣顯示選單，或按 Ctrl+O"; message.Visible = true; }
-                else SetPaused(wasPaused);
+                if (target.FirstRoot != null) dialog.SelectedPath = target.FirstRoot;
+                if (dialog.ShowDialog(this) == DialogResult.OK) target.LoadFolders(new string[] { dialog.SelectedPath });
+                else target.SetPaused(wasPaused);
             }
         }
-        private void LoadFolders(IEnumerable<string> folders)
+        private PlaybackPane CreatePane()
         {
-            if (scan != null) scan.Cancel();
-            scan = new CancellationTokenSource(); CancellationToken token = scan.Token;
-            int generation = ++scanGeneration;
-            if (vlc != null) vlc.Stop(); ClearPhoto(); isVideo = false; order = null;
-            elapsed.Reset(); roots = Library.NormalizeRoots(folders); badFiles.Clear();
-            string[] selectedRoots = roots.ToArray();
-            message.Text = "正在尋找照片和影片…\n包含所有子資料夾"; message.Visible = true; message.BringToFront();
-            Text = roots.Count > 1 ? "資料夾隨機放映 · " + roots.Count + " 個資料夾" : "資料夾隨機放映";
-            heading.Text = Text; detail.Text = String.Join("  ·  ", selectedRoots); ShowControls();
-            Task.Factory.StartNew(delegate
-            {
-                ScanResult result = null; Exception error = null;
-                try { result = Library.Scan(selectedRoots, token); } catch (Exception ex) { error = ex; }
-                if (token.IsCancellationRequested || IsDisposed || !IsHandleCreated) return;
-                try
-                {
-                    BeginInvoke((Action)delegate
-                    {
-                        if (generation != scanGeneration || IsDisposed) return;
-                        if (error != null) { message.Text = "無法讀取所選資料夾\n" + error.Message; return; }
-                        if (result.Files.Count == 0) { message.Text = "所選資料夾及子資料夾沒有可播放的照片或影片\n支援 JPG、PNG、WebP、GIF、BMP、TIFF，以及 MP4、MOV、MKV 等影片"; return; }
-                        order = new PlayOrder(result.Files, shuffled, new Random()); order.Loop = looping;
-                        Log("scan count=" + result.Files.Count + " skipped=" + result.SkippedDirectories + " roots=" + selectedRoots.Length);
-                        paused = false; order.Next(); RenderCurrent(); UpdateButtons();
-                    });
-                }
-                catch (InvalidOperationException) { }
-            });
+            PlaybackPane pane = new PlaybackPane(Log);
+            pane.Seconds = seconds; pane.SetOrderSettings(shuffled, looping);
+            pane.SetVolume(muted ? 0 : sound);
+            pane.Changed += delegate { if (pane == active) RefreshPane(); };
+            return pane;
         }
-        private void ClearPhoto()
+        private void RefreshPane()
         {
-            Image old = photo.Image; photo.Image = null;
-            if (webp != null) { webp.Dispose(); webp = null; }
-            else if (old != null) old.Dispose();
-            timer.Interval = 100;
+            Text = right == null ? active.Text : "左右分割播放";
+            if (String.IsNullOrEmpty(Text)) Text = "資料夾隨機放映";
+            heading.Text = (right == null ? "" : active == left ? "左側  ·  " : "右側  ·  ") + active.Heading;
+            detail.Text = active.Detail;
+            seek.Enabled = active.Ready && active.IsVideo;
+            UpdateButtons();
         }
-        private void RenderCurrent()
+        private PlaybackPane PaneAt(Point screenPoint)
         {
-            if (order == null || order.Current == null) return;
-            for (int attempt = 0; attempt < order.Count; attempt++)
+            return right != null && right.Bounds.Contains(stage.PointToClient(screenPoint)) ? right : left;
+        }
+        private void SelectPane(PlaybackPane pane)
+        {
+            if (pane == null) return;
+            active = pane;
+            if (right != null) side.SelectedIndex = active == left ? 0 : 1;
+            SetPaneVolumes();
+            RefreshPane();
+        }
+        private void SetPaneVolumes()
+        {
+            left.SetVolume(active == left && !muted ? sound : 0);
+            if (right != null) right.SetVolume(active == right && !muted ? sound : 0);
+        }
+        private void PickSplitSources()
+        {
+            string second = right != null ? right.FirstRoot : left.Roots.Count == 2 ? left.Roots[1] : "";
+            using (SplitSources dialog = new SplitSources(left.FirstRoot, second))
+                if (dialog.ShowDialog(this) == DialogResult.OK) StartSplit(dialog.LeftPath, dialog.RightPath);
+        }
+        private void StartSplit(string first, string second)
+        {
+            if (right == null) { right = CreatePane(); stage.Controls.Add(right); }
+            help.Visible = false; side.Visible = true;
+            SelectPane(left); LayoutPanes();
+            left.LoadFolders(new string[] { first }); right.LoadFolders(new string[] { second });
+        }
+        private void EndSplit()
+        {
+            if (right == null) return;
+            PlaybackPane removed = right;
+            right = null; active = left;
+            removed.Dispose();
+            side.Visible = false; help.Visible = true;
+            SelectPane(left); LayoutPanes();
+        }
+        private void LayoutPanes()
+        {
+            int width = stage.ClientSize.Width, height = stage.ClientSize.Height;
+            int half = right == null ? width : width / 2;
+            left.SetBounds(0, 0, half, height);
+            if (right != null) right.SetBounds(half + 1, 0, Math.Max(0, width - half - 1), height);
+        }
+        private void TogglePause() { if (active.Ready) active.SetPaused(!active.Paused); }
+        private void ApplyOrderSettings()
+        {
+            foreach (PlaybackPane pane in new PlaybackPane[] { left, right })
             {
-                if (vlc != null) vlc.Stop(); ClearPhoto(); elapsed.Reset(); mediaStarted = false;
-                string path = order.Current; isVideo = Library.Videos.Contains(Path.GetExtension(path));
-                try
-                {
-                    if (badFiles.Contains(path)) throw new IOException("這個檔案先前播放失敗。");
-                    if (isVideo)
-                    {
-                        video.Visible = true; photo.Visible = false; video.BringToFront();
-                        if (vlc == null) vlc = new Vlc(video.Handle);
-                        vlc.Play(path); vlc.Volume(muted ? 0 : sound);
-                    }
-                    else
-                    {
-                        Image image;
-                        if (String.Equals(Path.GetExtension(path), ".webp", StringComparison.OrdinalIgnoreCase))
-                        {
-                            webp = new WebpImage(path); image = webp.Frame;
-                            if (webp.Animated) timer.Interval = 15;
-                            Log("webp animated=" + webp.Animated);
-                        }
-                        else image = Image.FromFile(path);
-                        try
-                        {
-                            if (Array.IndexOf(image.PropertyIdList, 0x112) >= 0)
-                            {
-                                int orientation = BitConverter.ToUInt16(image.GetPropertyItem(0x112).Value, 0);
-                                RotateFlipType[] transforms = { RotateFlipType.RotateNoneFlipNone, RotateFlipType.RotateNoneFlipNone, RotateFlipType.RotateNoneFlipX, RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate180FlipX, RotateFlipType.Rotate90FlipX, RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate270FlipX, RotateFlipType.Rotate270FlipNone };
-                                if (orientation > 0 && orientation < transforms.Length) image.RotateFlip(transforms[orientation]);
-                            }
-                        }
-                        catch (ArgumentException) { }
-                        photo.Image = image; photo.Visible = true; video.Visible = false; photo.BringToFront();
-                    }
-                    message.Visible = false; elapsed.Start();
-                    if (paused) elapsed.Stop();
-                    heading.Text = Path.GetFileName(path);
-                    detail.Text = (shuffled ? "隨機" : "依序") + "  ·  " + order.Number + " / " + order.Count + "  ·  " + (isVideo ? "影片" : "照片") + "  ·  " + Relative(path) + (badFiles.Count > 0 ? "  ·  已略過 " + badFiles.Count + " 個無法播放的檔案" : "");
-                    Text = "資料夾隨機放映" + (roots.Count > 1 ? " · " + roots.Count + " 個資料夾" : "") + " — " + Path.GetFileName(path);
-                    seek.Enabled = isVideo; seek.Value = 0;
-                    Log("display " + (isVideo ? "video " : "photo ") + path); UpdateButtons(); return;
-                }
-                catch (Exception ex)
-                {
-                    badFiles.Add(path); Log("skip " + path + " : " + ex.Message);
-                    if (!order.Next()) break;
-                }
+                if (pane == null) continue;
+                pane.SetOrderSettings(shuffled, looping);
             }
-            SetPaused(true); isVideo = false;
-            message.Text = "沒有可繼續播放的檔案\n檔案可能已移除、損壞，或缺少 64 位元 VLC\n請選擇另一個資料夾，或確認 VLC 已安裝。";
-            message.Visible = true; message.BringToFront(); ShowControls();
-        }
-        private string Relative(string path)
-        {
-            if (roots.Count != 1) return path;
-            string prefix = roots[0].TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? path.Substring(prefix.Length) : path;
-        }
-        private void Next()
-        {
-            if (order == null) return;
-            if (order.Next()) RenderCurrent(); else { SetPaused(true); detail.Text = "已播放完畢  ·  開啟循環播放可繼續"; }
-        }
-        private void Previous() { if (order != null && order.Previous()) RenderCurrent(); }
-        private void TogglePause() { if (order != null) SetPaused(!paused); }
-        private void SetPaused(bool value)
-        {
-            paused = value;
-            if (paused) elapsed.Stop(); else elapsed.Start();
-            if (isVideo && vlc != null) vlc.Pause(paused);
-            Log("paused=" + paused); UpdateButtons(); ShowControls();
         }
         private void ApplyVolume()
         {
-            if (vlc != null) vlc.Volume(muted ? 0 : sound);
+            SetPaneVolumes();
             UpdateButtons(); SaveSettings();
         }
         private void UpdateButtons()
         {
-            pauseButton.Text = paused ? "▶  繼續播放" : "Ⅱ  暫停";
+            pauseButton.Text = active.Paused ? "▶  繼續播放" : "Ⅱ  暫停";
             shuffleButton.Text = shuffled ? "隨機播放  ·" : "依序播放"; shuffleButton.Selected = shuffled;
             loopButton.Text = looping ? "循環播放  ·" : "循環已關"; loopButton.Selected = looping;
             muteButton.Text = muted ? "已靜音" : "音量  " + sound; muteButton.Selected = muted;
@@ -358,6 +323,7 @@ namespace FolderSlideShow
             int bottomSpace = full ? 0 : bottom.Height;
             // Fullscreen controls overlay the media, so revealing them never resizes the picture or video.
             stage.SetBounds(0, topSpace, ClientSize.Width, Math.Max(0, ClientSize.Height - topSpace - bottomSpace));
+            LayoutPanes();
         }
         private void SetChromeVisibility(bool topVisible, bool bottomVisible)
         {
@@ -378,7 +344,7 @@ namespace FolderSlideShow
             long now = chromeClock.ElapsedMilliseconds;
             if (inside && (mouse.Y < edge || (heading.Visible && mouse.Y < detail.Bottom))) topLastHover = now;
             if ((inside && (mouse.Y >= ClientSize.Height - edge || (bottom.Visible && bottom.Bounds.Contains(mouse))))
-                || interval.DroppedDown || dragging || volume.Capture || seek.Capture) bottomLastHover = now;
+                || interval.DroppedDown || side.DroppedDown || dragging || volume.Capture || seek.Capture) bottomLastHover = now;
             // A short grace period keeps menus stable while moving onto their controls.
             SetChromeVisibility(now - topLastHover < 300, now - bottomLastHover < 300);
         }
@@ -398,65 +364,19 @@ namespace FolderSlideShow
             }
             LayoutChrome(); ShowControls(); UpdateButtons(); Log("fullscreen=" + full);
         }
-        private static string Stamp(long milliseconds)
-        {
-            TimeSpan t = TimeSpan.FromMilliseconds(Math.Max(0, milliseconds));
-            return t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : t.ToString(@"m\:ss");
-        }
-        private void Tick(object sender, EventArgs e)
-        {
-            ShowControls();
-            if (order == null || message.Visible) return;
-            if (webp != null && !paused)
-            {
-                try { if (webp.AdvanceTo(elapsed.ElapsedMilliseconds)) photo.Invalidate(); }
-                catch (Exception ex)
-                {
-                    badFiles.Add(order.Current); Log("webp-error " + ex.Message);
-                    if (badFiles.Count >= order.Count) RenderCurrent(); else Next();
-                    return;
-                }
-            }
-            if (isVideo && vlc != null)
-            {
-                int state = vlc.State;
-                if (state == 3 && !mediaStarted)
-                {
-                    mediaStarted = true; Log("video-playing");
-                }
-                // Let a newly selected paused video decode its first frame before stopping it.
-                if (paused && state == 3 && vlc.Time >= 100) vlc.Pause(true);
-                if (!paused && (state == 6 || state == 7 || (!mediaStarted && elapsed.ElapsedMilliseconds > 20000)))
-                {
-                    if (state != 6) { badFiles.Add(order.Current); Log("video-error state=" + state); }
-                    else Log("video-ended");
-                    if (badFiles.Count >= order.Count) { RenderCurrent(); return; }
-                    Next(); return;
-                }
-                long length = vlc.Length, time = vlc.Time;
-                progress.Text = Stamp(time) + " / " + Stamp(length);
-                if (!dragging && length > 0) seek.Value = (int)Math.Max(0, Math.Min(1000, time * 1000 / length));
-            }
-            else
-            {
-                progress.Text = (paused ? "已暫停  ·  " : "") + Math.Max(0, seconds - elapsed.Elapsed.TotalSeconds).ToString("0.0") + " 秒";
-                if (!dragging) seek.Value = (int)Math.Max(0, Math.Min(1000, elapsed.Elapsed.TotalSeconds * 1000 / seconds));
-                if (!paused && elapsed.Elapsed.TotalSeconds >= seconds) Next();
-            }
-        }
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (playbackMenu.Visible) return base.ProcessCmdKey(ref msg, keyData);
-            if (interval.Focused && interval.DroppedDown) return base.ProcessCmdKey(ref msg, keyData);
+            if (interval.DroppedDown || side.DroppedDown) return base.ProcessCmdKey(ref msg, keyData);
             switch (keyData)
             {
                 case Keys.Escape: Close(); return true;
                 case Keys.Space: TogglePause(); return true;
-                case Keys.Right: Next(); ShowControls(); return true;
-                case Keys.Left: Previous(); ShowControls(); return true;
+                case Keys.Right: active.Next(); ShowControls(); return true;
+                case Keys.Left: active.Previous(); ShowControls(); return true;
                 case Keys.F11: case Keys.F: ToggleFullscreen(); return true;
-                case Keys.S: shuffled = !shuffled; if (order != null) order.SetShuffle(shuffled); UpdateButtons(); SaveSettings(); ShowControls(); return true;
-                case Keys.L: looping = !looping; if (order != null) order.Loop = looping; UpdateButtons(); SaveSettings(); ShowControls(); return true;
+                case Keys.S: shuffled = !shuffled; ApplyOrderSettings(); UpdateButtons(); SaveSettings(); ShowControls(); return true;
+                case Keys.L: looping = !looping; ApplyOrderSettings(); UpdateButtons(); SaveSettings(); ShowControls(); return true;
                 case Keys.M: muted = !muted; ApplyVolume(); ShowControls(); return true;
                 case Keys.Up: volume.Value = Math.Min(100, volume.Value + 5); ShowControls(); return true;
                 case Keys.Down: volume.Value = Math.Max(0, volume.Value - 5); ShowControls(); return true;
