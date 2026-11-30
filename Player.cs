@@ -109,12 +109,20 @@ namespace FolderSlideShow
             tips.SetToolTip(fullscreenButton, "F11 / F：全螢幕或視窗");
             tips.SetToolTip(shuffleButton, "S：隨機／依序播放"); tips.SetToolTip(loopButton, "L：開關循環");
             playbackMenu.Font = Font; playbackMenu.ShowImageMargin = false; playbackMenu.ShowCheckMargin = true;
+            ToolStripItem pauseItem = playbackMenu.Items.Add("暫停", null, delegate { TogglePause(); });
+            playbackMenu.Items.Add(new ToolStripSeparator());
             fullscreenItem.Click += delegate { if (!full) ToggleFullscreen(); };
             windowedItem.Click += delegate { if (full) ToggleFullscreen(); };
             playbackMenu.Items.Add(fullscreenItem); playbackMenu.Items.Add(windowedItem);
             playbackMenu.Items.Add(new ToolStripSeparator());
             playbackMenu.Items.Add("關閉", null, delegate { Close(); });
-            playbackMenu.Opening += delegate { fullscreenItem.Checked = full; windowedItem.Checked = !full; };
+            playbackMenu.Opening += delegate
+            {
+                pauseItem.Text = paused ? "繼續播放" : "暫停";
+                pauseItem.Enabled = order != null && order.Current != null && !message.Visible;
+                fullscreenItem.Checked = full;
+                windowedItem.Checked = !full;
+            };
             timer.Interval = 100; timer.Tick += Tick; timer.Start();
             FormClosed += delegate
             {
