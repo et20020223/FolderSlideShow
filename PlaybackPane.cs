@@ -28,6 +28,8 @@ namespace FolderSlideShow
         internal string FirstRoot { get { return roots.FirstOrDefault(); } }
         internal IList<string> Roots { get { return roots.AsReadOnly(); } }
         internal bool Ready { get { return order != null && !message.Visible; } }
+        internal string CurrentPhoto { get { return Ready && !IsVideo && photo.Image != null ? order.Current : null; } }
+        private readonly HashSet<string> removedDuringScan = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private PlayOrder order;
         internal bool Paused { get; private set; }
         internal bool IsVideo { get; private set; }
@@ -82,6 +84,7 @@ namespace FolderSlideShow
             int generation = ++scanGeneration;
             if (vlc != null) vlc.Stop(); ClearPhoto(); IsVideo = false; order = null;
             Paused = false; elapsed.Reset(); roots = Library.NormalizeRoots(folders); badFiles.Clear();
+            removedDuringScan.Clear();
             string[] selectedRoots = roots.ToArray();
             message.Text = "正在尋找照片和影片…\n包含所有子資料夾"; message.Visible = true; message.BringToFront();
             Text = roots.Count > 1 ? "資料夾隨機放映 · " + roots.Count + " 個資料夾" : "資料夾隨機放映";
@@ -97,6 +100,7 @@ namespace FolderSlideShow
                     {
                         if (generation != scanGeneration || IsDisposed) return;
                         if (error != null) { message.Text = "無法讀取所選資料夾\n" + error.Message; return; }
+                        result.Files.RemoveAll(removedDuringScan.Contains);
                         if (result.Files.Count == 0) { message.Text = "所選資料夾及子資料夾沒有可播放的照片或影片\n支援 JPG、PNG、WebP、GIF、BMP、TIFF，以及 MP4、MOV、MKV 等影片"; return; }
                         order = new PlayOrder(result.Files, shuffled, new Random()); order.Loop = looping;
                         Log("scan count=" + result.Files.Count + " skipped=" + result.SkippedDirectories + " roots=" + selectedRoots.Length);
@@ -154,7 +158,7 @@ namespace FolderSlideShow
                     message.Visible = false; elapsed.Start();
                     if (Paused) elapsed.Stop();
                     Heading = Path.GetFileName(path);
-                    Detail = (shuffled ? "隨機" : "依序") + "  ·  " + order.Number + " / " + order.Count + "  ·  " + (IsVideo ? "影片" : "照片") + "  ·  " + Relative(path) + (badFiles.Count > 0 ? "  ·  已略過 " + badFiles.Count + " 個無法播放的檔案" : "");
+                    UpdateDetail();
                     Text = "資料夾隨機放映" + (roots.Count > 1 ? " · " + roots.Count + " 個資料夾" : "") + " — " + Path.GetFileName(path);
 
                     Log("display " + (IsVideo ? "video " : "photo ") + path); Notify(); return;
@@ -174,6 +178,33 @@ namespace FolderSlideShow
             if (roots.Count != 1) return path;
             string prefix = roots[0].TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? path.Substring(prefix.Length) : path;
+        }
+        private void UpdateDetail()
+        {
+            Detail = (shuffled ? "隨機" : "依序") + "  ·  " + order.Number + " / " + order.Count + "  ·  " + (IsVideo ? "影片" : "照片") + "  ·  " + Relative(order.Current) + (badFiles.Count > 0 ? "  ·  已略過 " + badFiles.Count + " 個無法播放的檔案" : "");
+        }
+        internal void PreparePhotoRemoval(string path)
+        {
+            timer.Stop();
+            if (String.Equals(CurrentPhoto, path, StringComparison.OrdinalIgnoreCase)) ClearPhoto();
+        }
+        internal void FinishPhotoRemoval(string path, bool deleted)
+        {
+            try
+            {
+                if (order == null) { if (deleted) removedDuringScan.Add(path); return; }
+                bool current = String.Equals(order.Current, path, StringComparison.OrdinalIgnoreCase);
+                if (!deleted) { if (current) RenderCurrent(); return; }
+                if (!order.Remove(path)) return;
+                badFiles.Remove(path);
+                if (!current) { if (Ready) { UpdateDetail(); Notify(); } return; }
+                if (order.Next()) { RenderCurrent(); return; }
+                if (order.Current != null) { SetPaused(true); RenderCurrent(); return; }
+                elapsed.Reset(); Heading = "播放清單已空"; Detail = ""; Text = "資料夾隨機放映";
+                message.Text = "這個來源已沒有可播放的檔案"; message.Visible = true; message.BringToFront();
+                Notify();
+            }
+            finally { timer.Start(); }
         }
         internal void Next()
         {

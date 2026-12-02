@@ -49,6 +49,15 @@ class SplitPlaybackTests
             Call(form,"ToggleFullscreen"); Call(form,"ToggleFullscreen");
             Call(form,"StartSplit",video,video);
             Await(delegate { return VideoTime(left)>100 && VideoTime(right)>100; }, "two concurrent videos");
+            Check(left.GetType().GetProperty("CurrentPhoto",Members).GetValue(left,null) == null, "Delete ignores videos");
+            // Only recycle a disposable copy created inside this test's unique temporary directory.
+            string disposable = Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"delete-test")).FullName;
+            string copy = Path.Combine(disposable, Guid.NewGuid().ToString("N") + ".jpg");
+            using (Bitmap fixture = new Bitmap(8,8)) fixture.Save(copy, System.Drawing.Imaging.ImageFormat.Jpeg);
+            Call(form,"StartSplit",disposable,disposable);
+            Await(delegate { return Field<PictureBox>(left,"photo").Image != null && Field<PictureBox>(right,"photo").Image != null; }, "both sides display disposable photo");
+            Call(form,"RecyclePhoto",copy);
+            Check(!File.Exists(copy) && Field<Label>(left,"message").Visible && Field<Label>(right,"message").Visible, "recycle shared photo and empty both playlists");
             Call(form,"EndSplit");
             Check(right.IsDisposed && left.Width == left.Parent.ClientSize.Width, "return to single player");
             form.Close();

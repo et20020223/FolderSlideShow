@@ -286,6 +286,37 @@ namespace FolderSlideShow
             if (right != null) right.SetBounds(half + 1, 0, Math.Max(0, width - half - 1), height);
         }
         private void TogglePause() { if (active.Ready) active.SetPaused(!active.Paused); }
+        private void DeleteCurrentPhoto()
+        {
+            PlaybackPane target = active;
+            string path = target.CurrentPhoto;
+            if (path == null) return;
+            bool wasPaused = target.Paused;
+            target.SetPaused(true);
+            try
+            {
+                string title = right == null ? "刪除照片" : target == left ? "刪除左側照片" : "刪除右側照片";
+                if (MessageBox.Show(this, "要將這張照片移到資源回收筒嗎？\n\n" + path, title,
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                if (!String.Equals(target.CurrentPhoto, path, StringComparison.OrdinalIgnoreCase)) return;
+                target.SetPaused(wasPaused);
+                RecyclePhoto(path);
+            }
+            catch (IOException ex) { MessageBox.Show(this, ex.Message, "刪除照片", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            finally { if (target.Ready && target.CurrentPhoto == path) target.SetPaused(wasPaused); }
+        }
+        private void RecyclePhoto(string path)
+        {
+            bool deleted = false;
+            left.PreparePhotoRemoval(path);
+            if (right != null) right.PreparePhotoRemoval(path);
+            try { deleted = PhotoRecycle.Send(Handle, path); }
+            finally
+            {
+                left.FinishPhotoRemoval(path, deleted);
+                if (right != null) right.FinishPhotoRemoval(path, deleted);
+            }
+        }
         private void ApplyOrderSettings()
         {
             foreach (PlaybackPane pane in new PlaybackPane[] { left, right })
@@ -372,6 +403,7 @@ namespace FolderSlideShow
             {
                 case Keys.Escape: Close(); return true;
                 case Keys.Space: TogglePause(); return true;
+                case Keys.Delete: DeleteCurrentPhoto(); return true;
                 case Keys.Right: active.Next(); ShowControls(); return true;
                 case Keys.Left: active.Previous(); ShowControls(); return true;
                 case Keys.F11: case Keys.F: ToggleFullscreen(); return true;

@@ -70,6 +70,13 @@ static class CoreTests
         Check(single.Next() && single.Next() && single.Current == "a", "single item loops");
         for (int i = 0; i < 2200; i++) single.Next();
         Check(single.Previous() && single.Next(), "history bounded without breaking navigation");
+        PlayOrder removed = new PlayOrder(new string[] { "a", "b", "c" }, false, new Random(1));
+        removed.Next(); removed.Next(); removed.Next(); removed.Previous();
+        Check(removed.Remove("B") && removed.Next() && removed.Current == "c" && removed.Number == 2, "delete current while revisiting history");
+        Check(removed.Previous() && removed.Current == "a" && removed.Next() && removed.Current == "c", "deleted file absent from history");
+        removed.Next();
+        Check(removed.Remove("c") && removed.Next() && removed.Current == "a" && removed.Count == 1, "deleted pending file never repeats");
+        Check(removed.Remove("a") && removed.Current == null && !removed.Next(), "deleting last file leaves empty playlist");
         Console.WriteLine("All " + checks + " checks passed.");
     }
 }

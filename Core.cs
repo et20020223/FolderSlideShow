@@ -136,5 +136,28 @@ namespace FolderSlideShow
             if (position <= 0) return false;
             position--; return true;
         }
+        public bool Remove(string path)
+        {
+            Predicate<string> matches = delegate(string item) { return String.Equals(item, path, StringComparison.OrdinalIgnoreCase); };
+            if (all.RemoveAll(matches) == 0) return false;
+            pending.RemoveAll(matches);
+            // Compact each recorded cycle while retaining the cursor immediately before a removed current item.
+            int removed = 0, previousNumber = 0, oldPosition = position;
+            for (int i = 0; i < history.Count; i++)
+            {
+                Entry entry = history[i];
+                if (entry.Number <= previousNumber) removed = 0;
+                previousNumber = entry.Number;
+                if (matches(entry.Path))
+                {
+                    removed++;
+                    if (i <= oldPosition) position--;
+                }
+                else entry.Number = Math.Min(all.Count, entry.Number - removed);
+            }
+            history.RemoveAll(delegate(Entry entry) { return matches(entry.Path); });
+            number = all.Count - pending.Count;
+            return true;
+        }
     }
 }
