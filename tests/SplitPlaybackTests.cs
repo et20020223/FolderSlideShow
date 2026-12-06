@@ -46,9 +46,25 @@ class SplitPlaybackTests
             Check(left.Right < right.Left && left.Height == right.Height && Math.Abs(left.Width-right.Width)<=2, "equal panes");
             Call(form,"SelectPane",right); Call(form,"TogglePause");
             Check(!Field<Stopwatch>(right,"elapsed").IsRunning && Field<Stopwatch>(left,"elapsed").IsRunning,"independent pause");
-            Call(form,"ToggleFullscreen"); Call(form,"ToggleFullscreen");
+            ComboBox zoom = Field<ComboBox>(form,"zoom");
+            ToolStripMenuItem menu = (ToolStripMenuItem)Field<ContextMenuStrip>(form,"playbackMenu").Items["zoomMenu"];
+            menu.DropDownItems[zoom.Items.IndexOf("200%")].PerformClick();
+            PictureBox picture = Field<PictureBox>(right,"photo");
+            Check(zoom.Text == "200%" && picture.Width == 2 * right.ClientSize.Width &&
+                picture.Left == -right.ClientSize.Width / 2 && Field<PictureBox>(left,"photo").Bounds == left.ClientRectangle,
+                "right menu zooms paused WebP independently around center");
+            Call(form,"ToggleFullscreen");
+            Check(picture.Height == 2 * right.ClientSize.Height, "zoom follows fullscreen resize");
+            Call(form,"ToggleFullscreen");
             Call(form,"StartSplit",video,video);
             Await(delegate { return VideoTime(left)>100 && VideoTime(right)>100; }, "two concurrent videos");
+            Check(zoom.Text == "100%" && Field<Panel>(right,"video").Bounds == picture.Bounds &&
+                picture.Width == right.ClientSize.Width * 2, "video inherits pane zoom across media changes");
+            Call(form,"SelectPane",right);
+            Call(form,"ProcessCmdKey",new Message(),Keys.D0);
+            Check(zoom.Text == "100%" && Field<Panel>(right,"video").Bounds == right.ClientRectangle, "zero restores fit");
+            Call(form,"ProcessCmdKey",new Message(),Keys.Subtract);
+            Check(zoom.Text == "75%" && picture.Left > 0 && picture.Top > 0, "minus reduces zoom");
             Check(left.GetType().GetProperty("CurrentPhoto",Members).GetValue(left,null) == null, "Delete ignores videos");
             // Only recycle a disposable copy created inside this test's unique temporary directory.
             string disposable = Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"delete-test")).FullName;

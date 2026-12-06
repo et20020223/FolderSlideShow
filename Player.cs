@@ -20,6 +20,8 @@ namespace FolderSlideShow
         private readonly FlowLayoutPanel actions = new FlowLayoutPanel(), settings = new FlowLayoutPanel();
         private readonly PlayerButton pauseButton, shuffleButton, loopButton, muteButton, fullscreenButton;
         private readonly ComboBox interval = new ComboBox();
+        private static readonly int[] zoomLevels = { 50, 75, 100, 125, 150, 200, 300 };
+        private readonly ComboBox zoom = new ComboBox();
         private readonly PlayerSlider volume = new PlayerSlider(), seek = new PlayerSlider();
         private readonly Panel seekRow = new Panel();
         private readonly ToolTip tips = new ToolTip();
@@ -91,12 +93,21 @@ namespace FolderSlideShow
             interval.SelectedIndex = selected < 0 ? 2 : selected;
             interval.SelectedIndexChanged += delegate { seconds = new int[] { 2, 3, 5, 8, 10, 15, 30, 60 }[interval.SelectedIndex]; left.Seconds = seconds; if (right != null) right.Seconds = seconds; SaveSettings(); Focus(); };
             settings.Controls.Add(interval);
+            settings.Controls.Add(new Label { Text = "倍率", AutoSize = false, Width = 40, Height = 32, TextAlign = ContentAlignment.MiddleLeft });
+            zoom.AccessibleName = "放大倍率"; zoom.DropDownStyle = ComboBoxStyle.DropDownList;
+            zoom.Width = 76; zoom.FlatStyle = FlatStyle.Flat;
+            zoom.BackColor = interval.BackColor; zoom.ForeColor = interval.ForeColor;
+            zoom.Margin = interval.Margin;
+            foreach (int percent in zoomLevels) zoom.Items.Add(percent + "%");
+            zoom.SelectedIndex = Array.IndexOf(zoomLevels, active.ZoomPercent);
+            zoom.SelectionChangeCommitted += delegate { SetActiveZoom(zoom.SelectedIndex); Focus(); };
+            settings.Controls.Add(zoom);
             muteButton = AddButton(settings, "", delegate { muted = !muted; ApplyVolume(); }, 100);
             volume.Minimum = 0; volume.Maximum = 100; volume.Value = sound; volume.Width = 120; volume.Height = 32;
             volume.BackColor = panelColor; volume.TabStop = false;
             volume.ValueChanged += delegate { sound = volume.Value; if (sound > 0) muted = false; ApplyVolume(); };
             settings.Controls.Add(volume);
-            help = new Label { Text = "單擊畫面換下一個   ·   含子資料夾", AutoSize = false, Width = 350, Height = 32, Padding = new Padding(18, 0, 0, 0), TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(134, 153, 170) };
+            help = new Label { Text = "單擊畫面換下一個", AutoSize = false, Width = 170, Height = 32, Padding = new Padding(12, 0, 0, 0), TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(134, 153, 170) };
             AddButton(settings, "分割播放", delegate { PickSplitSources(); }, 106);
             side.DropDownStyle = ComboBoxStyle.DropDownList;
             side.Items.AddRange(new string[] { "操作左側", "操作右側" });
@@ -107,6 +118,14 @@ namespace FolderSlideShow
             tips.SetToolTip(shuffleButton, "S：隨機／依序播放"); tips.SetToolTip(loopButton, "L：開關循環");
             playbackMenu.Font = Font; playbackMenu.ShowImageMargin = false; playbackMenu.ShowCheckMargin = true;
             ToolStripItem pauseItem = playbackMenu.Items.Add("暫停", null, delegate { TogglePause(); });
+            ToolStripMenuItem zoomMenu = new ToolStripMenuItem("放大倍率");
+            zoomMenu.Name = "zoomMenu";
+            for (int i = 0; i < zoomLevels.Length; i++)
+            {
+                int index = i;
+                zoomMenu.DropDownItems.Add(zoomLevels[i] + "%", null, delegate { SetActiveZoom(index); });
+            }
+            playbackMenu.Items.Add(zoomMenu);
             playbackMenu.Items.Add(new ToolStripSeparator());
             playbackMenu.Items.Add("分割播放…", null, delegate { PickSplitSources(); });
             leaveSplit.Click += delegate { EndSplit(); };
@@ -119,6 +138,8 @@ namespace FolderSlideShow
             playbackMenu.Opening += delegate
             {
                 leaveSplit.Visible = right != null;
+                for (int i = 0; i < zoomLevels.Length; i++)
+                    ((ToolStripMenuItem)zoomMenu.DropDownItems[i]).Checked = zoomLevels[i] == active.ZoomPercent;
                 pauseItem.Text = active.Paused ? "繼續播放" : "暫停";
                 pauseItem.Enabled = active.Ready;
                 fullscreenItem.Checked = full;
@@ -247,9 +268,16 @@ namespace FolderSlideShow
         {
             if (pane == null) return;
             active = pane;
+            zoom.SelectedIndex = Array.IndexOf(zoomLevels, active.ZoomPercent);
             if (right != null) side.SelectedIndex = active == left ? 0 : 1;
             SetPaneVolumes();
             RefreshPane();
+        }
+        private void SetActiveZoom(int index)
+        {
+            if (index < 0 || index >= zoomLevels.Length) return;
+            active.SetZoom(zoomLevels[index]);
+            zoom.SelectedIndex = index;
         }
         private void SetPaneVolumes()
         {
@@ -375,7 +403,7 @@ namespace FolderSlideShow
             long now = chromeClock.ElapsedMilliseconds;
             if (inside && (mouse.Y < edge || (heading.Visible && mouse.Y < detail.Bottom))) topLastHover = now;
             if ((inside && (mouse.Y >= ClientSize.Height - edge || (bottom.Visible && bottom.Bounds.Contains(mouse))))
-                || interval.DroppedDown || side.DroppedDown || dragging || volume.Capture || seek.Capture) bottomLastHover = now;
+                || interval.DroppedDown || side.DroppedDown || zoom.DroppedDown || dragging || volume.Capture || seek.Capture) bottomLastHover = now;
             // A short grace period keeps menus stable while moving onto their controls.
             SetChromeVisibility(now - topLastHover < 300, now - bottomLastHover < 300);
         }
@@ -398,11 +426,14 @@ namespace FolderSlideShow
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (playbackMenu.Visible) return base.ProcessCmdKey(ref msg, keyData);
-            if (interval.DroppedDown || side.DroppedDown) return base.ProcessCmdKey(ref msg, keyData);
+            if (interval.DroppedDown || side.DroppedDown || zoom.DroppedDown) return base.ProcessCmdKey(ref msg, keyData);
             switch (keyData)
             {
                 case Keys.Escape: Close(); return true;
                 case Keys.Space: TogglePause(); return true;
+                case Keys.Add: case Keys.Oemplus: case Keys.Shift | Keys.Oemplus: SetActiveZoom(zoom.SelectedIndex + 1); return true;
+                case Keys.Subtract: case Keys.OemMinus: SetActiveZoom(zoom.SelectedIndex - 1); return true;
+                case Keys.NumPad0: case Keys.D0: SetActiveZoom(Array.IndexOf(zoomLevels, 100)); return true;
                 case Keys.Delete: DeleteCurrentPhoto(); return true;
                 case Keys.Right: active.Next(); ShowControls(); return true;
                 case Keys.Left: active.Previous(); ShowControls(); return true;
