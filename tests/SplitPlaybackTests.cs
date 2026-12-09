@@ -44,12 +44,29 @@ class SplitPlaybackTests
             Panel right = Field<Panel>(form,"right");
             Await(delegate { return Field<object>(right,"webp") != null && Field<PictureBox>(left,"photo").Image != null; }, "photo and WebP on separate sides");
             Check(left.Right < right.Left && left.Height == right.Height && Math.Abs(left.Width-right.Width)<=2, "equal panes");
+            ComboBox zoom = Field<ComboBox>(form,"zoom");
+            Point leftCenter = left.PointToScreen(new Point(left.Width / 2, left.Height / 2));
+            Point rightCenter = right.PointToScreen(new Point(right.Width / 2, right.Height / 2));
+            PictureBox picture = Field<PictureBox>(right,"photo");
+            Call(form,"ZoomAtPointer",rightCenter,60);
+            Call(form,"ZoomAtPointer",leftCenter,60);
+            Check(zoom.Text == "100%" && picture.Width == right.Width, "partial wheel steps stay with each pane");
+            Call(form,"ZoomAtPointer",rightCenter,60);
+            Check(zoom.Text == "100%" && Field<Panel>(form,"active") == left &&
+                picture.Width == (int)Math.Round(right.Width * 1.25), "wheel zooms hovered WebP without switching active pane");
+            Call(form,"ZoomAtPointer",rightCenter,-120);
+            Call(form,"ZoomAtPointer",leftCenter,60);
+            Check(zoom.Text == "125%" && picture.Width == right.Width, "wheel updates active photo zoom and reverses WebP zoom");
+            Call(form,"ZoomAtPointer",leftCenter,1200);
+            Check(zoom.Text == "300%", "wheel stops at maximum");
+            Call(form,"ZoomAtPointer",leftCenter,-1200);
+            Check(zoom.Text == "50%", "wheel stops at minimum");
+            Call(form,"ZoomAtPointer",leftCenter,240);
+            Check(zoom.Text == "100%", "multi-step wheel returns to fit");
             Call(form,"SelectPane",right); Call(form,"TogglePause");
             Check(!Field<Stopwatch>(right,"elapsed").IsRunning && Field<Stopwatch>(left,"elapsed").IsRunning,"independent pause");
-            ComboBox zoom = Field<ComboBox>(form,"zoom");
             ToolStripMenuItem menu = (ToolStripMenuItem)Field<ContextMenuStrip>(form,"playbackMenu").Items["zoomMenu"];
             menu.DropDownItems[zoom.Items.IndexOf("200%")].PerformClick();
-            PictureBox picture = Field<PictureBox>(right,"photo");
             Check(zoom.Text == "200%" && picture.Width == 2 * right.ClientSize.Width &&
                 picture.Left == -right.ClientSize.Width / 2 && Field<PictureBox>(left,"photo").Bounds == left.ClientRectangle,
                 "right menu zooms paused WebP independently around center");
@@ -60,6 +77,8 @@ class SplitPlaybackTests
             Await(delegate { return VideoTime(left)>100 && VideoTime(right)>100; }, "two concurrent videos");
             Check(zoom.Text == "100%" && Field<Panel>(right,"video").Bounds == picture.Bounds &&
                 picture.Width == right.ClientSize.Width * 2, "video inherits pane zoom across media changes");
+            Call(form,"ZoomAtPointer",right.PointToScreen(new Point(right.Width / 2, right.Height / 2)),120);
+            Check(Field<Panel>(right,"video").Width == right.Width * 3 && zoom.Text == "100%", "wheel zooms hovered video independently");
             Call(form,"SelectPane",right);
             Call(form,"ProcessCmdKey",new Message(),Keys.D0);
             Check(zoom.Text == "100%" && Field<Panel>(right,"video").Bounds == right.ClientRectangle, "zero restores fit");

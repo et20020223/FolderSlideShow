@@ -182,7 +182,11 @@ namespace FolderSlideShow
                 {
                     if (!IsDisposed) { SelectPane(PaneAt(location)); Log("surface-context-menu"); playbackMenu.Show(this, PointToClient(location)); }
                 });
-            }, delegate { return !playbackMenu.Visible; });
+            }, ZoomAtPointer, delegate
+            {
+                return ActiveForm == this && Enabled && !playbackMenu.Visible &&
+                    !zoom.DroppedDown && !interval.DroppedDown && !side.DroppedDown;
+            });
         }
         protected override void OnHandleDestroyed(EventArgs e)
         {
@@ -278,6 +282,17 @@ namespace FolderSlideShow
             if (index < 0 || index >= zoomLevels.Length) return;
             active.SetZoom(zoomLevels[index]);
             zoom.SelectedIndex = index;
+        }
+        private void ZoomAtPointer(Point screenPoint, int delta)
+        {
+            PlaybackPane pane = PaneAt(screenPoint);
+            if (!pane.Ready || !pane.ClientRectangle.Contains(pane.PointToClient(screenPoint))) return;
+            int steps = pane.TakeWheelSteps(delta);
+            if (steps == 0) return;
+            int index = Array.IndexOf(zoomLevels, pane.ZoomPercent);
+            index = Math.Max(0, Math.Min(zoomLevels.Length - 1, index + steps));
+            pane.SetZoom(zoomLevels[index]);
+            if (pane == active) zoom.SelectedIndex = index;
         }
         private void SetPaneVolumes()
         {

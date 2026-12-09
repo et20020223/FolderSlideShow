@@ -35,6 +35,14 @@ namespace FolderSlideShow
         internal bool IsVideo { get; private set; }
         internal int Seconds { get; set; }
         internal int ZoomPercent { get; private set; }
+        private int wheelRemainder;
+        internal int TakeWheelSteps(int delta)
+        {
+            wheelRemainder += delta;
+            int steps = wheelRemainder / SystemInformation.MouseWheelScrollDelta;
+            wheelRemainder %= SystemInformation.MouseWheelScrollDelta;
+            return steps;
+        }
         private bool shuffled, looping;
         internal void SetOrderSettings(bool shuffle, bool loop)
         {

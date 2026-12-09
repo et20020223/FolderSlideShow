@@ -88,7 +88,7 @@ namespace FolderSlideShow
 
     // Foreground-only raw mouse input reaches the form even when VLC owns the
     // video child window. No global hook, input suppression or background capture.
-    internal sealed class MediaClickInput : IDisposable
+    internal sealed class MediaClickInput : IDisposable, IMessageFilter
     {
         [StructLayout(LayoutKind.Sequential)] private struct Device { public ushort Page, Usage; public uint Flags; public IntPtr Target; }
         [StructLayout(LayoutKind.Sequential)] private struct Header { public uint Type, Size; public IntPtr Device, Parameter; }
@@ -99,16 +99,35 @@ namespace FolderSlideShow
         private readonly Control surface;
         private readonly Action<Point> clicked;
         private readonly Action<Point> contextRequested;
+        private readonly Action<Point, int> wheel;
         private readonly Func<bool> canClick;
         private readonly IntPtr buffer;
         private readonly int headerSize = Marshal.SizeOf(typeof(Header));
         private bool armed, rightArmed, registered;
         private Point down, rightDown;
-        public MediaClickInput(IntPtr window, Control surface, Action<Point> clicked, Action<Point> contextRequested, Func<bool> canClick)
+        public MediaClickInput(IntPtr window, Control surface, Action<Point> clicked, Action<Point> contextRequested, Action<Point, int> wheel, Func<bool> canClick)
         {
             this.surface = surface; this.clicked = clicked; this.contextRequested = contextRequested; this.canClick = canClick;
+            this.wheel = wheel;
             buffer = Marshal.AllocHGlobal(headerSize + 24);
             registered = RegisterRawInputDevices(new Device[] { new Device { Page = 1, Usage = 2, Target = window } }, 1, (uint)Marshal.SizeOf(typeof(Device)));
+            Application.AddMessageFilter(this);
+        }
+        // WinForms receives wheel messages before focused controls can consume them.
+        // VLC owns its native child window on another thread, so use raw input there.
+        private bool UsesRawWheel(Point point)
+        {
+            return registered && Control.FromHandle(WindowFromPoint(point)) == null;
+        }
+        public bool PreFilterMessage(ref Message message)
+        {
+            const int mouseWheel = 0x020A;
+            if (message.Msg != mouseWheel || !canClick()) return false;
+            long xy = message.LParam.ToInt64();
+            Point point = new Point(unchecked((short)xy), unchecked((short)(xy >> 16)));
+            if (!OverSurface(point)) return false;
+            if (!UsesRawWheel(point)) wheel(point, unchecked((short)(message.WParam.ToInt64() >> 16)));
+            return true;
         }
         private bool OverSurface(Point p)
         {
@@ -121,6 +140,13 @@ namespace FolderSlideShow
             uint size = (uint)(headerSize + 24);
             if (GetRawInputData(raw, 0x10000003, buffer, ref size, (uint)headerSize) != size || Marshal.ReadInt32(buffer) != 0) return;
             int flags = (ushort)Marshal.ReadInt16(buffer, headerSize + 4);
+            const int verticalWheel = 0x0400;
+            if ((flags & verticalWheel) != 0 && canClick())
+            {
+                Point point = Cursor.Position;
+                if (OverSurface(point) && UsesRawWheel(point))
+                    wheel(point, Marshal.ReadInt16(buffer, headerSize + 6));
+            }
             if ((flags & 1) != 0) { down = Cursor.Position; armed = canClick() && OverSurface(down); }
             if ((flags & 2) != 0)
             {
@@ -140,6 +166,7 @@ namespace FolderSlideShow
         }
         public void Dispose()
         {
+            Application.RemoveMessageFilter(this);
             if (registered) RegisterRawInputDevices(new Device[] { new Device { Page = 1, Usage = 2, Flags = 1 } }, 1, (uint)Marshal.SizeOf(typeof(Device)));
             Marshal.FreeHGlobal(buffer);
         }
