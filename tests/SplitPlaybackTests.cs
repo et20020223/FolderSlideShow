@@ -17,6 +17,47 @@ class SplitPlaybackTests
     {
         owner.GetType().GetMethod(name, Members).Invoke(owner, args);
     }
+    static int Zoom(Panel pane)
+    {
+        return (int)pane.GetType().GetProperty("ZoomPercent",Members).GetValue(pane,null);
+    }
+    static void VerifyPhotoPainting(Form form, Panel pane)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"zoom-test")).FullName;
+        using (Bitmap fixture = new Bitmap(64,64))
+        using (Graphics graphics = Graphics.FromImage(fixture))
+        {
+            graphics.Clear(Color.Red);
+            graphics.FillRectangle(Brushes.White,24,24,16,16);
+            fixture.Save(Path.Combine(folder,"marker.png"),System.Drawing.Imaging.ImageFormat.Png);
+        }
+        Call(pane,"LoadFolders",(object)new string[] { folder });
+        PictureBox picture = Field<PictureBox>(pane,"photo");
+        Await(delegate { return picture.Image != null; }, "single photo fixture loaded");
+        Call(pane,"SetPaused",true);
+        int moves = 0;
+        picture.SizeChanged += delegate { moves++; };
+        picture.LocationChanged += delegate { moves++; };
+        Point center = new Point(picture.Width / 2, picture.Height / 2);
+        Point pointer = picture.PointToScreen(center);
+        int side = Math.Min(picture.Width,picture.Height);
+        using (Bitmap frame = new Bitmap(picture.Width,picture.Height))
+        {
+            for (int i = 0; i < 6; i++)
+            {
+                bool enlarge = i % 2 == 0;
+                Call(form,"ZoomAtPointer",pointer,enlarge ? (i == 0 ? 360 : 600) : -600);
+                picture.DrawToBitmap(frame,picture.ClientRectangle);
+                Color middle = frame.GetPixel(center.X,center.Y);
+                Color marker = frame.GetPixel(center.X + side / 6,center.Y);
+                Color border = frame.GetPixel(center.X + side / 3,center.Y);
+                Check(middle.G > 240 && (enlarge ? marker.G > 240 && border.R > 240 :
+                    marker.R > 240 && marker.G < 10 && border.R < 10), "centered photo and background painted at " + Zoom(pane) + "%");
+            }
+        }
+        Check(moves == 0 && picture.Bounds == pane.ClientRectangle, "rapid zoom never moves or resizes photo window");
+        Call(form,"ZoomAtPointer",pointer,240);
+    }
     static void Check(bool ok, string label)
     {
         if (!ok) throw new Exception(label);
@@ -40,6 +81,7 @@ class SplitPlaybackTests
             form.ShowInTaskbar = false; form.Show();
             Panel left = Field<Panel>(form,"left");
             Await(delegate { return Field<object>(left,"order") != null; }, "original merged playback");
+            VerifyPhotoPainting(form,left);
             Call(form,"StartSplit",photo,webp);
             Panel right = Field<Panel>(form,"right");
             Await(delegate { return Field<object>(right,"webp") != null && Field<PictureBox>(left,"photo").Image != null; }, "photo and WebP on separate sides");
@@ -53,10 +95,10 @@ class SplitPlaybackTests
             Check(zoom.Text == "100%" && picture.Width == right.Width, "partial wheel steps stay with each pane");
             Call(form,"ZoomAtPointer",rightCenter,60);
             Check(zoom.Text == "100%" && Field<Panel>(form,"active") == left &&
-                picture.Width == (int)Math.Round(right.Width * 1.25), "wheel zooms hovered WebP without switching active pane");
+                Zoom(right) == 125 && picture.Bounds == right.ClientRectangle, "wheel zooms hovered WebP without switching active pane");
             Call(form,"ZoomAtPointer",rightCenter,-120);
             Call(form,"ZoomAtPointer",leftCenter,60);
-            Check(zoom.Text == "125%" && picture.Width == right.Width, "wheel updates active photo zoom and reverses WebP zoom");
+            Check(zoom.Text == "125%" && Zoom(right) == 100, "wheel updates active photo zoom and reverses WebP zoom");
             Call(form,"ZoomAtPointer",leftCenter,1200);
             Check(zoom.Text == "300%", "wheel stops at maximum");
             Call(form,"ZoomAtPointer",leftCenter,-1200);
@@ -67,23 +109,23 @@ class SplitPlaybackTests
             Check(!Field<Stopwatch>(right,"elapsed").IsRunning && Field<Stopwatch>(left,"elapsed").IsRunning,"independent pause");
             ToolStripMenuItem menu = (ToolStripMenuItem)Field<ContextMenuStrip>(form,"playbackMenu").Items["zoomMenu"];
             menu.DropDownItems[zoom.Items.IndexOf("200%")].PerformClick();
-            Check(zoom.Text == "200%" && picture.Width == 2 * right.ClientSize.Width &&
-                picture.Left == -right.ClientSize.Width / 2 && Field<PictureBox>(left,"photo").Bounds == left.ClientRectangle,
+            Check(zoom.Text == "200%" && picture.Bounds == right.ClientRectangle &&
+                Zoom(left) == 100 && Field<PictureBox>(left,"photo").Bounds == left.ClientRectangle,
                 "right menu zooms paused WebP independently around center");
             Call(form,"ToggleFullscreen");
-            Check(picture.Height == 2 * right.ClientSize.Height, "zoom follows fullscreen resize");
+            Check(Zoom(right) == 200 && picture.Bounds == right.ClientRectangle, "zoom follows fullscreen resize");
             Call(form,"ToggleFullscreen");
             Call(form,"StartSplit",video,video);
             Await(delegate { return VideoTime(left)>100 && VideoTime(right)>100; }, "two concurrent videos");
-            Check(zoom.Text == "100%" && Field<Panel>(right,"video").Bounds == picture.Bounds &&
-                picture.Width == right.ClientSize.Width * 2, "video inherits pane zoom across media changes");
+            Check(zoom.Text == "100%" && Field<Panel>(right,"video").Width == right.ClientSize.Width * 2,
+                "video inherits pane zoom across media changes");
             Call(form,"ZoomAtPointer",right.PointToScreen(new Point(right.Width / 2, right.Height / 2)),120);
             Check(Field<Panel>(right,"video").Width == right.Width * 3 && zoom.Text == "100%", "wheel zooms hovered video independently");
             Call(form,"SelectPane",right);
             Call(form,"ProcessCmdKey",new Message(),Keys.D0);
             Check(zoom.Text == "100%" && Field<Panel>(right,"video").Bounds == right.ClientRectangle, "zero restores fit");
             Call(form,"ProcessCmdKey",new Message(),Keys.Subtract);
-            Check(zoom.Text == "75%" && picture.Left > 0 && picture.Top > 0, "minus reduces zoom");
+            Check(zoom.Text == "75%" && Field<Panel>(right,"video").Left > 0 && Field<Panel>(right,"video").Top > 0, "minus reduces zoom");
             Check(left.GetType().GetProperty("CurrentPhoto",Members).GetValue(left,null) == null, "Delete ignores videos");
             // Only recycle a disposable copy created inside this test's unique temporary directory.
             string disposable = Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"delete-test")).FullName;

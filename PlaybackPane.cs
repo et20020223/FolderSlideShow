@@ -10,9 +10,45 @@ using System.Windows.Forms;
 
 namespace FolderSlideShow
 {
+    internal sealed class ZoomPictureBox : PictureBox
+    {
+        private int zoomPercent = 100;
+
+        internal ZoomPictureBox()
+        {
+            Dock = DockStyle.Fill;
+            BackColor = Color.Black;
+            SizeMode = PictureBoxSizeMode.Zoom;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw, true);
+        }
+
+        internal void SetZoom(int percent)
+        {
+            if (zoomPercent == percent) return;
+            zoomPercent = percent;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            // Keep PictureBox animation and aspect-fit drawing on one fixed-size buffer.
+            float scale = zoomPercent / 100f;
+            var state = e.Graphics.Save();
+            try
+            {
+                e.Graphics.TranslateTransform(ClientSize.Width * (1 - scale) / 2,
+                    ClientSize.Height * (1 - scale) / 2);
+                e.Graphics.ScaleTransform(scale, scale);
+                base.OnPaint(e);
+            }
+            finally { e.Graphics.Restore(state); }
+        }
+    }
+
     internal sealed class PlaybackPane : Panel
     {
-        private readonly PictureBox photo = new PictureBox();
+        private readonly ZoomPictureBox photo = new ZoomPictureBox();
         private readonly Panel video = new Panel();
         private readonly Label message = new Label();
         private readonly Stopwatch elapsed = new Stopwatch();
@@ -60,13 +96,11 @@ namespace FolderSlideShow
             ForeColor = Color.White;
             message.Dock = DockStyle.Fill;
             ZoomPercent = 100;
-            photo.SizeMode = PictureBoxSizeMode.Zoom;
             message.TextAlign = ContentAlignment.MiddleCenter;
             message.UseMnemonic = false;
             message.Text = "請選擇資料夾開始放映";
             Controls.Add(video); Controls.Add(photo); Controls.Add(message);
-            ClientSizeChanged += delegate { LayoutMedia(); };
-            LayoutMedia();
+            ClientSizeChanged += delegate { if (IsVideo) LayoutVideo(); };
             message.BringToFront();
             timer.Interval = 100; timer.Tick += Tick; timer.Start();
         }
@@ -74,17 +108,16 @@ namespace FolderSlideShow
         {
             if (ZoomPercent == percent) return;
             ZoomPercent = percent;
-            LayoutMedia();
+            photo.SetZoom(percent);
+            if (IsVideo) LayoutVideo();
         }
-        private void LayoutMedia()
+        private void LayoutVideo()
         {
-            // Zoom both render surfaces around the pane center. The pane clips the
-            // overflow while PictureBox and VLC preserve the media aspect ratio.
             int width = (int)Math.Round(ClientSize.Width * ZoomPercent / 100.0);
             int height = (int)Math.Round(ClientSize.Height * ZoomPercent / 100.0);
             Rectangle bounds = new Rectangle((ClientSize.Width - width) / 2,
                 (ClientSize.Height - height) / 2, width, height);
-            photo.Bounds = video.Bounds = bounds;
+            video.Bounds = bounds;
         }
         internal void SetVolume(int value)
         {
@@ -157,6 +190,7 @@ namespace FolderSlideShow
                     if (badFiles.Contains(path)) throw new IOException("這個檔案先前播放失敗。");
                     if (IsVideo)
                     {
+                        LayoutVideo();
                         video.Visible = true; photo.Visible = false; video.BringToFront();
                         if (vlc == null) vlc = new Vlc(video.Handle);
                         vlc.Play(path); vlc.Volume(volumeLevel);
